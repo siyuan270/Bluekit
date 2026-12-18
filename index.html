@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
-<script src="https://jsdelivr.net"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>const client = supabase.createClient(
-  'https://axjbfynykyrisondqscf.supabase.co/rest/v1/',
+  'https://axjbfynykyrisondqscf.supabase.co',
   'sb_publishable_WKtCbgzbdJ-v1HTzlaDP6A_5oE4DW34'
 );</script>
 <style>
@@ -167,6 +167,15 @@ select option{background:var(--bg);}
 .cf{position:absolute;animation:cff linear forwards;}
 @keyframes cff{0%{transform:translateY(-20px) rotate(0deg);opacity:1;}100%{transform:translateY(110vh) rotate(720deg);opacity:0;}}
 
+
+/* LEADERBOARD */
+.leaderboard{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:18px;text-align:left;}
+.leaderboard h2{font-family:'Fredoka One',cursive;color:var(--gold);font-size:22px;text-align:center;margin-bottom:12px;}
+#leaderboard-list{padding-left:28px;display:flex;flex-direction:column;gap:8px;font-weight:700;}
+#leaderboard-list li{padding:7px 9px;border-radius:9px;background:rgba(128,128,200,.08);}
+.lb-score{float:right;color:var(--gold);font-family:'Fredoka One',cursive;}
+.lb-status{font-size:12px;color:var(--text2);text-align:center;margin-top:10px;min-height:16px;}
+
 /* ADMIN PANEL */
 #admin-panel{position:fixed;top:0;right:0;bottom:0;width:330px;background:#070714;border-left:1px solid rgba(233,69,96,.25);z-index:500;transform:translateX(100%);transition:transform .3s cubic-bezier(.4,0,.2,1);display:flex;flex-direction:column;overflow:hidden;}
 #admin-panel.open{transform:translateX(0);}
@@ -319,6 +328,11 @@ body.chaos .opt:nth-child(4){background:linear-gradient(135deg,#4fc3f7,#0288d1)!
     <div class="stat-c"><div class="sv" id="e-streak">0</div><div class="sl">Best Streak</div></div>
     <div class="stat-c"><div class="sv" id="e-best">0</div><div class="sl">Best Ever</div></div>
   </div>
+  <section class="leaderboard" aria-label="Leaderboard">
+    <h2>🏆 Top 10 Players</h2>
+    <ol id="leaderboard-list"><li>Loading scores...</li></ol>
+    <div class="lb-status" id="leaderboard-status" aria-live="polite"></div>
+  </section>
   <button class="btn-r" id="replay-btn">Play Again 🎮</button>
 </div>
 
@@ -470,6 +484,7 @@ const QUESTIONS=[
 ];
 
 let score=0,timeLeft=600,timer=null;
+let scoreSaved=false,gameEnded=false;
 let cQ=0,inQ=false;
 let streak=0,bestStreak=0,correctCount=0;
 let ptsPerQ=10,invincible=false,revealNext=false,chaosMd=false,freezeLeft=0;
@@ -541,6 +556,7 @@ function startCountdown(){
 
 // START
 function startGame(){
+  scoreSaved=false;gameEnded=false;
   score=0;timeLeft=600;cQ=0;streak=0;bestStreak=0;correctCount=0;ptsPerQ=10;invincible=false;revealNext=false;chaosMd=false;freezeLeft=0;
   $el("hud-name").textContent=pName;$el("hud-av").textContent=pAv;
   const modeObj=MODES.find(m=>m.id===selMode)||MODES[0];
@@ -816,8 +832,66 @@ function endGoldWheel(){
   loadQ();
 }
 
+/* ─── ONLINE LEADERBOARD ─── */
+async function saveScore(){
+  if(scoreSaved || !pName) return;
+  scoreSaved=true;
+  try{
+    const {error}=await client.from("scores").insert({
+      player_name:pName.slice(0,20),
+      score:Math.max(0,Math.floor(Number(score)||0))
+    });
+    if(error) throw error;
+    await loadLeaderboard();
+  }catch(error){
+    console.error("Could not save leaderboard score:",error);
+    const status=$el("leaderboard-status");
+    if(status)status.textContent="Score could not be saved. Check your leaderboard setup.";
+  }
+}
+
+async function loadLeaderboard(){
+  const list=$el("leaderboard-list");
+  const status=$el("leaderboard-status");
+  if(!list) return;
+  list.innerHTML="<li>Loading scores...</li>";
+  try{
+    const {data,error}=await client
+      .from("scores")
+      .select("player_name,score")
+      .order("score",{ascending:false})
+      .order("created_at",{ascending:true})
+      .limit(10);
+    if(error) throw error;
+    list.innerHTML="";
+    if(!data || data.length===0){
+      list.innerHTML="<li>No scores yet. Be the first!</li>";
+    }else{
+      data.forEach((entry,index)=>{
+        const item=document.createElement("li");
+        const name=document.createElement("span");
+        const points=document.createElement("span");
+        name.textContent=`${entry.player_name || "Player"}`;
+        points.className="lb-score";
+        points.textContent=`${Number(entry.score)||0} pts`;
+        item.append(`${index+1}. `);
+        item.appendChild(name);
+        item.appendChild(points);
+        list.appendChild(item);
+      });
+    }
+    if(status)status.textContent="";
+  }catch(error){
+    console.error("Could not load leaderboard:",error);
+    list.innerHTML="<li>Leaderboard unavailable.</li>";
+    if(status)status.textContent="Check the Supabase scores table and access policies.";
+  }
+}
+
 /* ─── END ─── */
 function endGame(){
+  if(gameEnded)return;
+  gameEnded=true;
   // Stop all game activity first so the end screen cannot be interrupted.
   if(timer){clearInterval(timer);timer=null;}
   if(wheelAnimI){cancelAnimationFrame(wheelAnimI);wheelAnimI=null;}
@@ -836,6 +910,8 @@ function endGame(){
   $el("e-streak").textContent=bestStreak;
   $el("e-best").textContent=best;
   $el("end-scr").classList.remove("hidden");
+  loadLeaderboard();
+  saveScore();
   launchConfetti();
   $el("admin-panel").classList.remove("open");
   beep(523,.1,"sine",.2);setTimeout(()=>beep(659,.1,"sine",.2),120);setTimeout(()=>beep(784,.3,"sine",.2),240);
